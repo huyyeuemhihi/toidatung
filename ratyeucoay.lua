@@ -8,7 +8,7 @@ local Player = Players.LocalPlayer
 local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 local previous = getgenv().DwacTrackNotifier
 if previous and previous.Stop then previous.Stop() end
-local Runtime = {Running = true, Version = "2026.11.27-no-berry", JobId = game.JobId, Threads = {}, Connections = {}, DeadBosses = {}, Stable = {}, Candidates = {}}
+local Runtime = {Running = true, Version = "2026.11.29-castle-live-enemies", JobId = game.JobId, Threads = {}, Connections = {}, DeadBosses = {}, Stable = {}, Candidates = {}}
 getgenv().DwacTrackNotifier = Runtime
 local Config = getgenv().DwacNotifyConfig or {}
 getgenv().DwacNotifyConfig = Config
@@ -39,7 +39,7 @@ end
 function Runtime.Stop()
     Runtime.Running = false
     for _, connection in ipairs(Runtime.Connections) do pcall(function() connection:Disconnect() end) end
-    for thread in pairs(Runtime.Threads) do if thread ~= coroutine.running() then pcall(task.cancel, thread) end end
+    for thread in pairs(Runtime.Threads) do if thread~=coroutine.running()and coroutine.status(thread)~="dead"then pcall(task.cancel,thread)end end
 end
 local function Night(hour) return hour >= 18 or hour < 5 end
 local function BossName(name) return name:gsub("%s+%[.*$", "") end
@@ -102,18 +102,27 @@ local function ScanIsland(name, markerName)
     end
     return {}
 end
-local function ScanCastle()
-    local origin = Vector3.new(-5000,350,-3035)
-    for _, folder in pairs({Workspace:FindFirstChild("Enemies"), ReplicatedStorage}) do
-        for _, model in ipairs(folder:GetChildren()) do
-            if CastleMobs[BossName(model.Name)] and Alive(model) then
-                local root = model:FindFirstChild("HumanoidRootPart")
-                if (root.Position-origin).Magnitude <= 550 then return {{Confirmed=true,Evidence="RaidEnemy"}} end
-            end
+local function FindCastleRaidMob(world)
+    local enemies=world:FindFirstChild("Enemies")
+    if not enemies then return nil end
+    local names={["Pirate Millionaire"]=true,["Pistol Billionaire"]=true,["Dragon Crew Warrior"]=true,["Dragon Crew Archer"]=true}
+    for _,mob in ipairs(enemies:GetChildren())do
+        local name=mob.Name:gsub("%s+%[.*$","")
+        local humanoid=mob:IsA("Model")and mob:FindFirstChildOfClass("Humanoid")
+        local root=mob:FindFirstChild("HumanoidRootPart")
+        local marked=mob:GetAttribute("CastleRaid")==true or mob:GetAttribute("IsCastleRaid")==true
+        if (names[name]or marked)and humanoid and humanoid.Health>0 and root then
+            local delta=root.Position-Vector3.new(-5000,313,-3035)
+            if math.abs(delta.Y)<140 and Vector3.new(delta.X,0,delta.Z).Magnitude<650 then return mob end
         end
     end
-    return {}
 end
+
+local function ScanCastle()
+    return FindCastleRaidMob(Workspace)and {{Confirmed=true,Evidence="LiveCastleEnemy"}}or {}
+end
+Runtime.ScanCastle=ScanCastle
+
 local function SortEvents(events)
     table.sort(events, function(a,b) return (a.Name or a.Haki or a.MoonPhase or "") < (b.Name or b.Haki or b.MoonPhase or "") end)
 end
