@@ -8,18 +8,47 @@ local Player = Players.LocalPlayer
 local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 local previous = getgenv().DwacTrackNotifier
 if previous and previous.Stop then previous.Stop() end
-local Runtime = {Running = true, Version = "2026.11.29-castle-live-enemies", JobId = game.JobId, Threads = {}, Connections = {}, DeadBosses = {}, Stable = {}, Candidates = {}}
+local Runtime = {Running = true, Version = "2026.12.01-fruit-swords", Revision = 4, JobId = game.JobId, Threads = {}, Connections = {}, DeadBosses = {}, Stable = {}, Candidates = {}, ScanErrors = {}, SentCount = 0}
 getgenv().DwacTrackNotifier = Runtime
 local Config = getgenv().DwacNotifyConfig or {}
 getgenv().DwacNotifyConfig = Config
 for key, value in pairs({Url = "https://nf.quachlehuyy.workers.dev/notify", Token = "", ScanSeconds = 1,
-    HeartbeatSeconds = 20, IdleHeartbeatSeconds = 60, ChangeDebounceSeconds = 3, DryRun = false}) do
+    HeartbeatSeconds = 20, IdleHeartbeatSeconds = 60, ChangeDebounceSeconds = 3, DryRun = false, AutoResume = true}) do
     if Config[key] == nil then Config[key] = value end
 end
+Runtime.Source = getgenv().DwacNotifySource
+getgenv().DwacNotifySource = nil
+function Runtime.PrepareResume()
+    if Config.AutoResume == false or Runtime.Queued then return Runtime.Queued == true end
+    local queue = queue_on_teleport or queueonteleport
+        or type(syn) == "table" and syn.queue_on_teleport
+        or type(fluxus) == "table" and fluxus.queue_on_teleport
+    if type(queue) ~= "function" or type(Runtime.Source) ~= "string" then
+        Runtime.ResumeError = "Notify resume requires the bundled loader and queue_on_teleport"
+        return false
+    end
+    local encoded,saved = pcall(HttpService.JSONEncode,HttpService,Config)
+    if not encoded then Runtime.ResumeError="Could not save notifier configuration";return false end
+    local boot = "repeat task.wait() until game:IsLoaded() and game.Players.LocalPlayer and game.Players.LocalPlayer:FindFirstChild('DataLoaded')\n"
+        .. "local old=getgenv().DwacTrackNotifier\n"
+        .. "if old and old.Running and old.Version=='2026.12.01-fruit-swords' and (old.Revision or 0)>=4 and old.JobId==game.JobId then return end\n"
+        .. "getgenv().DwacNotifySource=" .. string.format("%q",Runtime.Source) .. "\n"
+        .. "getgenv().DwacNotifyConfig=game:GetService('HttpService'):JSONDecode(" .. string.format("%q",saved) .. ")\n"
+        .. "local run,message=loadstring(getgenv().DwacNotifySource);if run then run()else warn('[Dwac Track] '..tostring(message))end"
+    local ok = pcall(queue,boot)
+    Runtime.Queued = ok
+    Runtime.ResumeError = not ok and "Could not queue notifier after teleport" or nil
+    return ok
+end
+table.insert(Runtime.Connections,Player.OnTeleport:Connect(function(state)
+    if Runtime.Running and state == Enum.TeleportState.Started then Runtime.PrepareResume()end
+end))
+-- Register before teleport starts; some executors close their queue during Started.
+Runtime.PrepareResume()
 local Sea = ({[2753915549]=1,[85211729168715]=1,[4442272183]=2,[79091703265657]=2,[7449423635]=3,[100117331123089]=3})[game.PlaceId] or 0
 local BossSea = {["rip_indra True Form"]=3,["Dough King"]=3,["Cake Prince"]=3,["Soul Reaper"]=3,["Cake Queen"]=3,
     ["Darkbeard"]=2,["Cursed Captain"]=2,["Tyrant of the Skies"]=3}
-local CastleMobs = {["Pirate Millionaire"]=true,["Pistol Billionaire"]=true,["Dragon Crew Warrior"]=true,["Dragon Crew Archer"]=true}
+local LegendarySwords = {Shisui=true,Saddi=true,Wando=true}
 local BossWatches = setmetatable({}, {__mode = "k"})
 local SeenDeaths = setmetatable({}, {__mode = "k"})
 local DeathTimes = {}
@@ -42,7 +71,7 @@ function Runtime.Stop()
     for thread in pairs(Runtime.Threads) do if thread~=coroutine.running()and coroutine.status(thread)~="dead"then pcall(task.cancel,thread)end end
 end
 local function Night(hour) return hour >= 18 or hour < 5 end
-local function BossName(name) return name:gsub("%s+%[.*$", "") end
+local function BossName(name) return name:gsub("%s*%[.*$", ""):gsub("%s+$", "") end
 local function Alive(model)
     local hum = model:IsA("Model") and model:FindFirstChildOfClass("Humanoid")
     return hum and hum.Health > 0 and model:FindFirstChild("HumanoidRootPart") ~= nil
@@ -107,30 +136,99 @@ local function FindCastleRaidMob(world)
     if not enemies then return nil end
     local names={["Pirate Millionaire"]=true,["Pistol Billionaire"]=true,["Dragon Crew Warrior"]=true,["Dragon Crew Archer"]=true}
     for _,mob in ipairs(enemies:GetChildren())do
-        local name=mob.Name:gsub("%s+%[.*$","")
+        local name=BossName(mob.Name)
         local humanoid=mob:IsA("Model")and mob:FindFirstChildOfClass("Humanoid")
         local root=mob:FindFirstChild("HumanoidRootPart")
         local marked=mob:GetAttribute("CastleRaid")==true or mob:GetAttribute("IsCastleRaid")==true
-        if (names[name]or marked)and humanoid and humanoid.Health>0 and root then
-            local delta=root.Position-Vector3.new(-5000,313,-3035)
-            if math.abs(delta.Y)<140 and Vector3.new(delta.X,0,delta.Z).Magnitude<650 then return mob end
+        if (names[name]or marked)and humanoid and humanoid.Health>0 and root
+            and not mob.Name:lower():find("boss",1,true) and not BossSea[name]
+            and not name:lower():find("friend",1,true) and not name:lower():find("wraith",1,true)
+            and not mob:FindFirstChild("Raid Client") then
+            local delta=root.Position-Vector3.new(-5543,313,-2964)
+            if math.abs(delta.Y)<140 and Vector3.new(delta.X,0,delta.Z).Magnitude<1000 then return mob end
         end
     end
 end
 
 local function ScanCastle()
-    return FindCastleRaidMob(Workspace)and {{Confirmed=true,Evidence="LiveCastleEnemy"}}or {}
+    if Sea ~= 3 then return {} end
+    if not Workspace:FindFirstChild("Enemies") then return nil end
+    local mob=FindCastleRaidMob(Workspace)
+    if not mob then return {} end
+    local p=mob.HumanoidRootPart.Position
+    return {{Name=BossName(mob.Name),Position={X=p.X,Y=p.Y,Z=p.Z},
+        RaidMarked=mob:GetAttribute("CastleRaid")==true or mob:GetAttribute("IsCastleRaid")==true,
+        Confirmed=true,Evidence="CastleRaidMob"}}
 end
 Runtime.ScanCastle=ScanCastle
 
+local function FruitLabel(value)
+    if type(value) ~= "string" then return nil end
+    local name=value:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+[Ff]ruit$", "")
+    local half=(#name-1)/2
+    if half%1==0 and name:sub(half+1,half+1)=="-" and name:sub(1,half)==name:sub(half+2) then
+        name=name:sub(1,half)
+    end
+    if #name<2 or #name>64 or name=="Fruit" or not name:match("^[%w '%-()]+$") then return nil end
+    return name
+end
+local function ScanFruits()
+    local counts={}
+    for _,item in ipairs(Workspace:GetChildren())do
+        if item:IsA("Tool")or item:IsA("Model")then
+            local original=item:GetAttribute("OriginalName")
+            local handle=item:FindFirstChild("Handle")
+            if handle and handle:IsA("BasePart")and (original or item.Name:find("Fruit",1,true))then
+                local name=FruitLabel(original)or FruitLabel(item.Name)
+                if name then counts[name]=(counts[name]or 0)+1 end
+            end
+        end
+    end
+    local names={}
+    for name in pairs(counts)do names[#names+1]=name end
+    table.sort(names)
+    local events={}
+    for index=1,math.min(32,#names)do
+        local name=names[index]
+        events[#events+1]={Fruit=name,Count=counts[name],Confirmed=true,Evidence="WorldFruit"}
+    end
+    return events
+end
+local function ScanLegendarySword()
+    if Sea~=2 then return {} end
+    local ok,value=pcall(CommF.InvokeServer,CommF,"LegendarySwordDealer","1")
+    if not ok then error("Legendary Sword Dealer query failed") end
+    if value==nil or value==false or type(value)=="number"then return {}end
+    if type(value)=="string"then
+        local name=value:match("^%s*(.-)%s*$")
+        if LegendarySwords[name]then return {{Sword=name,Confirmed=true,Evidence="LegendarySwordDealer"}}end
+    end
+    error("Unknown Legendary Sword Dealer response")
+end
+Runtime.ScanFruits=ScanFruits
+Runtime.ScanLegendarySword=ScanLegendarySword
+
 local function SortEvents(events)
-    table.sort(events, function(a,b) return (a.Name or a.Haki or a.MoonPhase or "") < (b.Name or b.Haki or b.MoonPhase or "") end)
+    table.sort(events, function(a,b) return (a.Name or a.Haki or a.Sword or a.Fruit or a.MoonPhase or "") < (b.Name or b.Haki or b.Sword or b.Fruit or b.MoonPhase or "") end)
+end
+local function EventSignature(events)
+    local stable={}
+    for index,event in ipairs(events)do
+        local value=table.clone(event)
+        value.Position=nil
+        stable[index]=value
+    end
+    return HttpService:JSONEncode(stable)
 end
 local function Observe(kind, callback)
     local ok, events = pcall(callback)
-    if not ok or type(events) ~= "table" then return end
+    if not ok or type(events) ~= "table" then
+        Runtime.ScanErrors[kind] = not ok and tostring(events) or "Event data unavailable"
+        return
+    end
+    Runtime.ScanErrors[kind] = nil
     SortEvents(events)
-    local signature = HttpService:JSONEncode(events)
+    local signature = EventSignature(events)
     local candidate = Runtime.Candidates[kind]
     if not candidate or candidate.Hash ~= signature then
         candidate = {Hash=signature,Since=os.clock(),Events=events}
@@ -147,9 +245,9 @@ local function Observe(kind, callback)
 end
 local function Snapshot()
     local observations, hasEvents, hashParts, capturedDeaths = {}, false, {}, {}
-    for _, kind in ipairs({"Rare Boss","Moon","Mirage","Castle","Island","Legendary"}) do
+    for _, kind in ipairs({"Rare Boss","Moon","Mirage","Castle","Island","Legendary","Fruit","Legendary Sword"}) do
         local stable = Runtime.Stable[kind]
-        local knownFor = kind == "Legendary" and 45 or 5
+        local knownFor = (kind == "Legendary" or kind == "Legendary Sword") and 45 or 5
         if stable and os.clock()-stable.KnownAt <= knownFor and (kind ~= "Legendary" or Runtime.HakiKnown) then
             local events = table.clone(stable.Events)
             if kind == "Rare Boss" then
@@ -164,7 +262,7 @@ local function Snapshot()
             SortEvents(events)
             observations[#observations+1] = {Type=kind,Events=events}
             hasEvents = hasEvents or #events > 0
-            hashParts[#hashParts+1] = kind .. HttpService:JSONEncode(events)
+            hashParts[#hashParts+1] = kind .. EventSignature(events)
         end
     end
     return observations,table.concat(hashParts,"|"),hasEvents,capturedDeaths
@@ -173,11 +271,14 @@ local function RequestFunction()
     if type(syn) == "table" and type(syn.request) == "function" then return syn.request end
     if type(http_request) == "function" then return http_request end
     if type(request) == "function" then return request end
+    if type(http) == "table" and type(http.request) == "function" then return http.request end
+    if type(fluxus) == "table" and type(fluxus.request) == "function" then return fluxus.request end
 end
 local session, sequence = HttpService:GenerateGUID(false), 0
 local nextSend, lastSuccess, lastHash, failures, pending = 0, -math.huge, nil, 0, nil
 Spawn(function()
     while Runtime.Running do
+        Observe("Fruit",ScanFruits)
         if Sea == 2 or Sea == 3 then Observe("Rare Boss",ScanBosses) end
         if Sea == 3 then
             Observe("Moon",ScanMoon)
@@ -186,6 +287,18 @@ Spawn(function()
             Observe("Castle",ScanCastle)
         end
         task.wait(math.max(0.5,tonumber(Config.ScanSeconds) or 1))
+    end
+end)
+Spawn(function()
+    while Runtime.Running and Sea==2 do
+        local ok,events=pcall(ScanLegendarySword)
+        if ok then
+            Runtime.ScanErrors["Legendary Sword"]=nil
+            Runtime.Stable["Legendary Sword"]={Hash=HttpService:JSONEncode(events),Events=events,KnownAt=os.clock()}
+        else
+            Runtime.ScanErrors["Legendary Sword"]=tostring(events)
+        end
+        task.wait(30)
     end
 end)
 Spawn(function()
@@ -230,20 +343,26 @@ Spawn(function()
         if not requestFunc then Runtime.LastError="HTTP request function unavailable"; nextSend=os.clock()+60; continue end
         local headers = {["Content-Type"]="application/json"}
         if Config.Token ~= "" then headers["X-Dwac-Notify-Key"] = Config.Token end
+        Runtime.LastAttemptAt = os.clock()
         local ok, response = pcall(requestFunc,{Url=Config.Url,Method="POST",Headers=headers,Body=HttpService:JSONEncode(captured.Body),Timeout=10})
         local status = ok and type(response) == "table" and tonumber(response.StatusCode or response.Status)
         local decoded
-        if status and status >= 200 and status < 300 then
+        if status and type(response.Body) == "string" then
             local parsed, data = pcall(HttpService.JSONDecode,HttpService,response.Body or "")
-            if parsed and type(data) == "table" and data.ok == true and data.schemaVersion == 2 then decoded=data end
+            if parsed and type(data) == "table" then decoded=data end
         end
-        if decoded then
+        Runtime.LastResponse = {Status=status,Ok=decoded and decoded.ok==true,
+            Schema=decoded and decoded.schemaVersion,NotificationsQueued=decoded and decoded.notificationsQueued,
+            Duplicate=decoded and decoded.duplicate,Error=decoded and decoded.error}
+        if status and status>=200 and status<300 and decoded and decoded.ok==true and decoded.schemaVersion==2 then
             Runtime.LastPayload,Runtime.LastError = captured.Body,nil
+            Runtime.LastSuccessAt,Runtime.SentCount = os.clock(),Runtime.SentCount+1
             lastHash,lastSuccess,pending,failures,nextSend = captured.Hash,os.clock(),nil,0,os.clock()+3
             for name in pairs(captured.Deaths) do Runtime.DeadBosses[name] = nil end
         else
             failures = math.min(failures+1,5)
-            Runtime.LastError = "Notify rejected: " .. tostring(status or response)
+            Runtime.LastError = "Notify rejected: " .. tostring(status or "network error")
+                .. (decoded and type(decoded.error)=="string" and " - "..decoded.error or "")
             local retry = math.min(60,3*2^failures)
             if status == 400 or status == 401 or status == 403 then pending=nil; retry=60 end
             if status == 429 then
