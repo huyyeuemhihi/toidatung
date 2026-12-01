@@ -8,7 +8,7 @@ local Player = Players.LocalPlayer
 local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 local previous = getgenv().DwacTrackNotifier
 if previous and previous.Stop then previous.Stop() end
-local Runtime = {Running = true, Version = "2026.12.01-fruit-swords", Revision = 4, JobId = game.JobId, Threads = {}, Connections = {}, DeadBosses = {}, Stable = {}, Candidates = {}, ScanErrors = {}, SentCount = 0}
+local Runtime = {Running = true, Version = "2026.12.01-fruit-swords", Revision = 5, JobId = game.JobId, Threads = {}, Connections = {}, DeadBosses = {}, Stable = {}, Candidates = {}, ScanErrors = {}, SentCount = 0}
 getgenv().DwacTrackNotifier = Runtime
 local Config = getgenv().DwacNotifyConfig or {}
 getgenv().DwacNotifyConfig = Config
@@ -31,7 +31,7 @@ function Runtime.PrepareResume()
     if not encoded then Runtime.ResumeError="Could not save notifier configuration";return false end
     local boot = "repeat task.wait() until game:IsLoaded() and game.Players.LocalPlayer and game.Players.LocalPlayer:FindFirstChild('DataLoaded')\n"
         .. "local old=getgenv().DwacTrackNotifier\n"
-        .. "if old and old.Running and old.Version=='2026.12.01-fruit-swords' and (old.Revision or 0)>=4 and old.JobId==game.JobId then return end\n"
+        .. "if old and old.Running and old.Version=='2026.12.01-fruit-swords' and (old.Revision or 0)>=5 and old.JobId==game.JobId then return end\n"
         .. "getgenv().DwacNotifySource=" .. string.format("%q",Runtime.Source) .. "\n"
         .. "getgenv().DwacNotifyConfig=game:GetService('HttpService'):JSONDecode(" .. string.format("%q",saved) .. ")\n"
         .. "local run,message=loadstring(getgenv().DwacNotifySource);if run then run()else warn('[Dwac Track] '..tostring(message))end"
@@ -107,11 +107,71 @@ local function ScanBosses()
     end
     return events
 end
+local function ReadMoonMessage(text,createdAt)
+    if not Runtime.Running or type(text)~="string"then return false end
+    local normalized=text:gsub("<.->",""):gsub("%s+"," "):match("^%s*(.-)%s*$"):lower()
+    local active
+    if normalized=="the light of a full moon peaks through the clouds."
+        or normalized=="the light of a full moon peeks through the clouds."then active=true
+    elseif normalized=="the full moon ends."then active=false
+    else return false end
+    local now=os.clock()
+    createdAt=tonumber(createdAt)or now
+    if createdAt>now+1 or now-createdAt>900 then return false end
+    local old=Runtime.MoonSignal
+    if old and createdAt<=old.At then return false end
+    Runtime.MoonSignal={Active=active,At=createdAt,ExpiresAt=createdAt+900,JobId=game.JobId}
+    Runtime.LastMoonMessage={Text=normalized,Active=active,Age=now-createdAt}
+    return true
+end
+local function BindMoonMessages()
+    local controllers=ReplicatedStorage:FindFirstChild("Controllers")
+    local ui=controllers and controllers:FindFirstChild("UI")
+    local module=ui and ui:FindFirstChild("NotificationFeed")
+    if not module then return false end
+    local ok,feed=pcall(require,module)
+    if not ok or type(feed)~="table"or feed.IsInitialized~=true then return false end
+    local signal=feed._OnEntriesChanged
+    if not(signal and type(signal.Connect)=="function")then return false end
+    if Runtime.MoonFeedSignal==signal then return true end
+    if Runtime.MoonFeedConnection then Runtime.MoonFeedConnection:Disconnect()end
+    Runtime.MoonFeedSignal=signal
+    local lastId=0
+    local function scan()
+        if not Runtime.Running then return end
+        for _,entry in ipairs(feed._Entries or {})do
+            local id=tonumber(entry.Id)or 0
+            if id>lastId then
+                local notice=entry.Notification
+                if type(notice)=="table"then ReadMoonMessage(notice.Text,entry.CreatedAt)end
+                lastId=math.max(lastId,id)
+            end
+        end
+    end
+    Runtime.MoonFeedConnection=signal:Connect(function()
+        local success,err=pcall(scan)
+        if not success then Runtime.ScanErrors.MoonMessages=tostring(err)end
+    end)
+    table.insert(Runtime.Connections,Runtime.MoonFeedConnection)
+    scan()
+    return true
+end
+Runtime.ReadMoonMessage=ReadMoonMessage
+Runtime.BindMoonMessages=BindMoonMessages
+
 local function ScanMoon()
+    local signal=Runtime.MoonSignal
+    if signal and signal.JobId==game.JobId and os.clock()<signal.ExpiresAt then
+        if signal.Active and Night(Lighting.ClockTime)then
+            return {{MoonPhase="Full Moon",Confirmed=true,Evidence="ServerNotification"}}
+        end
+        if not signal.Active then return {}end
+    end
     local phase = tonumber(Lighting:GetAttribute("MoonPhase"))
     local sky = Lighting:FindFirstChild("Sky") or Lighting:FindFirstChild("FantasySky")
     local texture = sky and tostring(sky.MoonTextureId):match("(%d+)$")
-    local full = phase == 5 or texture == "9709149431"
+    local validPhase=phase and phase%1==0 and phase>=1 and phase<=8
+    local full = validPhase and phase==5 or not validPhase and texture=="9709149431"
     local nextNight = phase == 4
     if full then
         if Night(Lighting.ClockTime) then return {{MoonPhase="Full Moon",Confirmed=true,Evidence="MoonPhase"}} end
@@ -161,6 +221,7 @@ local function ScanCastle()
         Confirmed=true,Evidence="CastleRaidMob"}}
 end
 Runtime.ScanCastle=ScanCastle
+Runtime.ScanMoon=ScanMoon
 
 local function FruitLabel(value)
     if type(value) ~= "string" then return nil end
@@ -281,6 +342,8 @@ Spawn(function()
         Observe("Fruit",ScanFruits)
         if Sea == 2 or Sea == 3 then Observe("Rare Boss",ScanBosses) end
         if Sea == 3 then
+            local connected,err=pcall(BindMoonMessages)
+            if not connected then Runtime.ScanErrors.MoonMessages=tostring(err)end
             Observe("Moon",ScanMoon)
             Observe("Mirage",function() return ScanIsland("MysticIsland","Mirage Island") end)
             Observe("Island",function() return ScanIsland("PrehistoricIsland","Prehistoric Island") end)
